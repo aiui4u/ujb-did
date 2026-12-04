@@ -35,7 +35,14 @@ jobs:
           import json
           for name in ('data.json', 'news.json'):
               with open('web/' + name, encoding='utf-8') as f:
-                  json.load(f)
+                  data = json.load(f)
+              if name == 'data.json':
+                  weather = data.get('weather')
+                  warnings = data.get('warnings') or (weather or {}).get('warnings')
+                  if weather is not None:
+                      weather = {key: value for key, value in weather.items() if key != 'warnings'}
+                  with open('web/weather.json', 'w', encoding='utf-8') as weather_file:
+                      json.dump({'weather': weather, 'warnings': warnings}, weather_file, ensure_ascii=False, separators=(',', ':'))
           PY
 
       - name: Pages 준비
