@@ -3,6 +3,8 @@ name: 통합 DID 사이트 게시
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'collector/recovery-request.json'
   workflow_dispatch:
 
 permissions:

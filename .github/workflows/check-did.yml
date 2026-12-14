@@ -1,0 +1,142 @@
+name: 통합 DID 갱신 점검 및 복구
+
+on:
+  schedule:
+    - cron: '40 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['collector/recovery-request.json']
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: did-freshness-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLIC_DID_URL: https://aiui4u.github.io/ujb-did/
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: 공개 JSON 대조 및 갱신 복구
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { setTimeout as delay } from 'node:timers/promises';
+          import { isDeepStrictEqual } from 'node:util';
+
+          const repository = process.env.GITHUB_REPOSITORY;
+          const publicUrl = process.env.PUBLIC_DID_URL;
+          const busy = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+          const minute = 60_000;
+
+          function gh(args) {
+            return execFileSync('gh', args, { encoding: 'utf8', timeout: 35_000, maxBuffer: 24 * 1024 * 1024 });
+          }
+
+          function readRepository() {
+            const ref = gh(['api', `repos/${repository}/commits/main`, '--jq', '.sha']).trim();
+            const read = name => JSON.parse(gh(['api', `repos/${repository}/contents/web/${name}?ref=${ref}`,
+              '-H', 'Accept: application/vnd.github.raw+json']));
+            const data = read('data.json');
+            const news = read('news.json');
+            const { warnings: embedded, ...weather } = data.weather ?? {};
+            return { data, news, weather: { weather: data.weather ? weather : null, warnings: data.warnings ?? embedded ?? null } };
+          }
+
+          function staleItems({ data, news }, now = Date.now()) {
+            const stale = [];
+            function check(name, timestamp, limit) {
+              const ts = Date.parse(timestamp);
+              if (!Number.isFinite(ts) || ts > now + 5 * minute || now - ts > limit * minute) stale.push(name);
+            }
+            check('DID 데이터 생성', data.exportedAt, 90);
+            check('기상 실황 관측', data.weather?.observedAt, 120);
+            check('기상특보 확인', data.warnings?.collectedAt ?? data.weather?.warnings?.collectedAt, 90);
+            check('뉴스 수집', news.collectedAt, 90);
+            return stale;
+          }
+
+          async function publicDiff(snapshot) {
+            const files = [['data.json', snapshot.data], ['news.json', snapshot.news], ['weather.json', snapshot.weather]];
+            const results = await Promise.all(files.map(async ([name, expected]) => {
+              try {
+                const url = new URL(name, publicUrl);
+                url.searchParams.set('check', String(Date.now()));
+                const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+                if (!response.ok) return `${name} HTTP ${response.status}`;
+                return isDeepStrictEqual(await response.json(), expected) ? '' : `${name} 저장본과 불일치`;
+              } catch {
+                return `${name} 확인 실패`;
+              }
+            }));
+            return results.filter(Boolean);
+          }
+
+          function workflowActive(workflow) {
+            const runs = JSON.parse(gh(['run', 'list', '--repo', repository, '--workflow', workflow,
+              '--branch', 'main', '--limit', '8', '--json', 'status']));
+            return runs.some(run => busy.has(run.status));
+          }
+
+          async function main() {
+            let snapshot = readRepository();
+            let stale = staleItems(snapshot);
+            let diff = await publicDiff(snapshot);
+            if (!stale.length && !diff.length) {
+              console.log(`정상: ${snapshot.data.exportedAt} 공개 데이터·뉴스·날씨 JSON 일치`);
+              return;
+            }
+
+            for (let attempt = 0; attempt < 8; attempt++) {
+              if (!(workflowActive('collect.yml') || workflowActive('deploy.yml'))) break;
+              if (attempt === 7) throw new Error('기존 수집·게시 작업이 실행 중이어서 중복 요청하지 않았습니다.');
+              await delay(15_000);
+            }
+            snapshot = readRepository();
+            stale = staleItems(snapshot);
+            diff = await publicDiff(snapshot);
+            if (!stale.length && !diff.length) {
+              console.log('기존 작업 완료와 공개 데이터 반영을 확인했습니다.');
+              return;
+            }
+
+            const collect = stale.length > 0;
+            const previous = snapshot.data.exportedAt;
+            console.log(collect ? `재수집 요청: ${stale.join(', ')}` : `재배포 요청: ${diff.join(', ')}`);
+            gh(['workflow', 'run', collect ? 'collect.yml' : 'deploy.yml', '--repo', repository, '--ref', 'main']);
+
+            for (let attempt = 0; attempt < 28; attempt++) {
+              await delay(15_000);
+              const current = readRepository();
+              if (collect && current.data.exportedAt === previous) continue;
+              const differences = await publicDiff(current);
+              if (differences.length) continue;
+              const remaining = staleItems(current);
+              if (remaining.length && (workflowActive('collect.yml') || workflowActive('deploy.yml'))) continue;
+              if (remaining.length) throw new Error(`공개 JSON 반영 확인. 원본 갱신 지연: ${remaining.join(', ')}`);
+              console.log(`복구 확인: ${current.data.exportedAt} 공개 데이터·뉴스·날씨 JSON 일치`);
+              return;
+            }
+            const current = readRepository();
+            const remaining = [...staleItems(current), ...await publicDiff(current)];
+            throw new Error(`복구를 요청했으나 제한 시간 안에 완료를 확인하지 못했습니다: ${remaining.join(', ') || '수집본 생성 시각 확인 필요'}`);
+          }
+
+          try {
+            await main();
+          } catch (error) {
+            console.error(error.message);
+            process.exitCode = 1;
+          }
+          JS
