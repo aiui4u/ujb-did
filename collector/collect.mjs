@@ -1227,7 +1227,7 @@ async function collectAndSave() {
 		const previous = await readApiCache("weather-retry-v2");
 		const attempt = failures.length ? (previous?.attempt ?? 0) + 1 : 0;
 		await writeApiCache("weather-retry-v2", { attempt }, 86400);
-		const nextDue = failures.length ? now + retryDelay(attempt - 1) : (Math.floor(now / 18e5) + 1) * 18e5;
+		const nextDue = failures.length ? now + retryDelay(attempt - 1) : now + 15 * 6e4;
 		await db$3().prepare("UPDATE collection_state SET lease_until=0,next_due=?,last_finished=?,last_error=? WHERE id='weather' AND last_started=?").bind(nextDue, now, failures.length ? "일부 자료 수집 지연 · 마지막 저장 자료 표시" : null, started).run();
 	}
 	return {

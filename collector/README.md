@@ -21,6 +21,6 @@ node collector/collect.mjs
 - 일부 API가 실패해도 다른 작업을 계속하며 마지막 정상자료를 유지합니다.
 - 자동 실행은 별도 collect.yml 워크플로를 등록해야 시작됩니다. 이 폴더 업로드만으로는 자동 수집이 시작되지 않습니다.
 
-수집 간격은 collect.yml에서 정합니다. 계획된 30분 실행에서 날씨와 뉴스는 내부 상태에 따라 대략 시간 단위, 월별 통계는 일 단위로 확인합니다. GitHub 예약 실행은 지연될 수 있습니다.
+수집이 끝나면 collect-next.yml이 collect-timer 환경의 Wait timer만큼 기다린 뒤 다음 수집을 실행합니다. collect.yml의 예약 실행은 반복이 끊겼을 때 다시 잇는 예비 수단입니다. 날씨는 15분 이상 지나면 다시 확인하고 뉴스는 시간 단위, 월별 통계는 일 단위로 확인합니다.
 
 source.zip은 유지보수용 소스입니다. 풀어서 npm install 후 npm run build를 실행하면 collector 실행 파일을 다시 생성합니다.
