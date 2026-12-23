@@ -1,0 +1,52 @@
+name: 다음 자료 수집 대기
+
+# 수집이 끝나면 collect.yml이 이 작업을 시작합니다.
+# collect-timer 환경의 대기 시간(Wait timer)만큼 기다린 뒤 다음 수집을 실행합니다.
+# 대기하는 동안에는 실행 서버를 사용하지 않습니다.
+on:
+  workflow_dispatch:
+    inputs:
+      after:
+        description: 방금 끝난 수집의 실행 번호
+        required: true
+        type: string
+      requested:
+        description: 대기를 시작한 시각(초)
+        required: true
+        type: string
+
+permissions:
+  actions: write
+
+jobs:
+  start:
+    name: 대기 후 다음 수집 실행
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: collect-timer
+      deployment: false
+    steps:
+      - name: 다음 수집 실행
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AFTER: ${{ inputs.after }}
+          REQUESTED: ${{ inputs.requested }}
+        run: |
+          [[ "$AFTER" =~ ^[0-9]+$ && "$REQUESTED" =~ ^[0-9]+$ ]] || { echo "::error::입력값을 확인해 주세요."; exit 1; }
+          # 대기 시간이 설정되지 않았으면 쉬지 않고 반복되므로 멈춥니다.
+          if (( $(date +%s) - REQUESTED < 600 )); then
+            echo "::error::collect-timer 환경의 Wait timer가 10분 이상인지 확인해 주세요. 반복 수집을 시작하지 않았습니다."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            # 더 새로운 수집이 있으면 그쪽이 다음 수집을 이어가므로 중복 실행하지 않습니다.
+            if latest=$(gh api "repos/$GH_REPO/actions/workflows/collect.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number') && [[ "$latest" =~ ^[0-9]+$ ]]; then
+              if (( latest > AFTER )); then echo "더 새로운 수집($latest)이 있어 종료합니다."; exit 0; fi
+              if gh workflow run collect.yml --ref main; then echo "다음 수집을 시작했습니다."; exit 0; fi
+            fi
+            sleep 10
+          done
+          echo "::error::다음 수집을 시작하지 못했습니다. GitHub 예약 실행이 다시 이어 줍니다."
+          exit 1
