@@ -65,3 +65,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash collector/save-and-deploy.sh
+
+  next:
+    name: 다음 수집 예약
+    needs: collect
+    # 수집이 실패해도 다음 수집은 예약합니다.
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 대기 작업 시작
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AFTER: ${{ github.run_number }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh workflow run collect-next.yml --ref main -f after="$AFTER" -f requested="$(date +%s)"; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::다음 수집을 예약하지 못했습니다. GitHub 예약 실행이 다시 이어 줍니다."
+          exit 1
