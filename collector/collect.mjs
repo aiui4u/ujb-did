@@ -836,6 +836,17 @@ function key(raw) {
 		return raw;
 	}
 }
+async function fetchWithRetry(url) {
+	for (let attempt = 0;; attempt++) {
+		try {
+			const r = await fetch(url, { signal: AbortSignal.timeout(1e4) });
+			if (r.status < 500 || attempt) return r;
+		} catch (e) {
+			if (attempt) throw e;
+		}
+		await new Promise((done) => setTimeout(done, 1500));
+	}
+}
 async function getJSON(url, cacheKey, ttl, allowEmpty = false) {
 	const cached = memo.get(cacheKey);
 	if (cached && cached.until > Date.now()) return cached.value;
@@ -858,7 +869,7 @@ async function getJSON(url, cacheKey, ttl, allowEmpty = false) {
 		}
 		let r;
 		try {
-			r = await fetch(url, { signal: AbortSignal.timeout(6e3) });
+			r = await fetchWithRetry(url);
 		} catch {
 			throw new Error("기상자료 제공기관에 연결할 수 없습니다.");
 		}
@@ -7173,7 +7184,11 @@ async function due(id, maxWait = 0) {
 	if (delay > 0) await new Promise((r) => setTimeout(r, Math.min(5e3, delay)));
 	return s.next_due <= Date.now();
 }
+async function pruneExpiredCache(now = Date.now()) {
+	await database.prepare("DELETE FROM api_cache WHERE expires_at<=? AND (cache_key GLOB 'getUltraSrtNcst-*' OR cache_key GLOB 'getUltraSrtFcst-*' OR cache_key GLOB 'getVilageFcst-*' OR cache_key GLOB 'air-current-*' OR cache_key GLOB 'air-forecast-*' OR cache_key GLOB 'air-high-*')").bind(now).run();
+}
 async function checkpoint() {
+	await pruneExpiredCache();
 	writeJSON(paths.state, database.dump());
 }
 async function errorMap() {
@@ -7428,6 +7443,10 @@ async function selfTest() {
 	const article = parseNewsFeed(`<rss version="2.0"><channel><item><title>의정부시 수집 검증</title><link>https://news.google.com/rss/articles/test</link><pubDate>${(/* @__PURE__ */ new Date()).toUTCString()}</pubDate><source>테스트</source></item></channel></rss>`);
 	assert.equal(article.length, 1);
 	assert.equal(mergeNewsArticles(article, article).length, 1);
+	await database.prepare("INSERT INTO api_cache VALUES('getVilageFcst-test-old','[]',1),('getVilageFcst-test-live','[]',9999999999999),('traffic:test:last-good','{}',1)").run();
+	await pruneExpiredCache();
+	assert.deepEqual((await database.prepare("SELECT cache_key FROM api_cache WHERE cache_key LIKE '%test%' ORDER BY cache_key").all()).results.map((x) => x.cache_key), ["getVilageFcst-test-live", "traffic:test:last-good"]);
+	await database.prepare("DELETE FROM api_cache WHERE cache_key LIKE '%test%'").run();
 	assert.doesNotThrow(() => JSON.parse(JSON.stringify(database.dump())));
 	const exported = await buildExport();
 	assert.equal(exported.weather.grid.name, "의정부시");
